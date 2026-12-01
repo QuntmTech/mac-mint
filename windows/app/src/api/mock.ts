@@ -432,7 +432,7 @@ function buildSmartScan(checkedAt: number): T.SmartScan {
   const enabled = startup.filter((s) => s.enabled).length;
   recs.push({ id: "r-startup", title: `${enabled} apps start when you sign in`, detail: "Turning a few off can make startup faster. It doesn't remove them.",
     bytes: 0, candidateIds: [], kind: "advice", page: "startup", tone: "violet" });
-  return { checkedAt, areas, recommendations: recs,
+  return { checkedAt, areas, recommendations: recs, reviewable: true,
     reclaimableBytes: recs.filter((r) => r.kind === "clean").reduce((a, r) => a + r.bytes, 0) };
 }
 
@@ -588,6 +588,17 @@ const handlers: Record<string, Handler> = {
     ].filter((c) => !moved.has(c.id));
     register(list);
     return list;
+  },
+  unowned_app_data: async () => {
+    await sleep(800);
+    const list = [
+      cand({ id: "un-oldgame", name: "PixelQuest", path: `${ROAMING}\\PixelQuest`, bytes: 1340 * MB, category: "leftover", risk: "review", selected: false, group: "AppData\\Roaming",
+        detail: "App data with no owner found. Unchanged for over 30 days.", reason: "No installed app matched this folder. It may belong to an app you removed, or to a portable app. Check before removing." }),
+      cand({ id: "un-editor", name: "PhotoBench", path: `${LOCAL}\\PhotoBench`, bytes: 412 * MB, category: "leftover", risk: "review", selected: false, group: "AppData\\Local",
+        detail: "App data with no owner found. Unchanged for over 30 days.", reason: "No installed app matched this folder. It may belong to an app you removed, or to a portable app. Check before removing." }),
+    ].filter((c) => !moved.has(c.id));
+    register(list);
+    return { value: list, issues: [], cancelled: false };
   },
   list_startup: async () => { await sleep(600); return startup; },
   set_startup_enabled: async ({ id, enabled }) => {

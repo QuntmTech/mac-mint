@@ -8,7 +8,7 @@ import type {
 } from "../api/types";
 import { errorText } from "../lib/format";
 import { ALL_PAGES } from "../lib/pages";
-import { invalidate, useResource, type Resource } from "./resource";
+import { invalidate, load, useResource, type Resource } from "./resource";
 
 export type Flow =
   | { phase: "idle" }
@@ -85,7 +85,7 @@ const startPage = (() => {
 })();
 
 /** Every cached read that an operation, restore or empty can change. */
-const AFTER_CHANGE = ["overview", "cleanup", "downloads", "developer", "largeFiles:", "duplicates", "history", "leftovers:", "apps"];
+const AFTER_CHANGE = ["overview", "cleanup", "downloads", "developer", "largeFiles:", "duplicates", "history", "leftovers:", "unowned", "apps", "storage:"];
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [page, setPage] = useState<Page>(startPage);
@@ -124,6 +124,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }).catch((e) => notify(errorText(e), "warn"));
     call("account_status").then(setAccount).catch(() => undefined);
   }, [notify]);
+
+  // Updates: one quiet check at launch, only when the person left automatic checks on.
+  const autoUpdates = settings?.checkUpdatesAutomatically;
+  useEffect(() => {
+    if (autoUpdates) void load("updates", () => call("check_updates"));
+  }, [autoUpdates]);
 
   // Theme: ?theme= wins, then Settings; "system" leaves it to prefers-color-scheme.
   useEffect(() => {
@@ -169,7 +175,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       .then((result) => {
         setScanResult(result);
         setStatus("Smart Scan finished. Nothing was changed.");
-        invalidate(["overview", "cleanup", "developer", "downloads"]);
+        invalidate(["overview", "cleanup", "developer", "downloads", "unowned", "storage:"]);
       })
       .catch((e) => {
         const text = errorText(e);

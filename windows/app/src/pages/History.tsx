@@ -48,7 +48,7 @@ function Entry({ entry, startOpen }: { entry: HistoryEntry; startOpen: boolean }
     setBusy(path);
     try {
       notify(await call("restore", { entryId: entry.id, originalPath: path }));
-      invalidate(["history", "overview", "cleanup", "developer", "largeFiles:", "duplicates", "downloads"]);
+      invalidate(["history", "overview", "cleanup", "developer", "largeFiles:", "duplicates", "downloads", "unowned", "storage:"]);
     } catch (e) {
       notify(errorText(e), "warn");
     } finally {
@@ -63,7 +63,7 @@ function Entry({ entry, startOpen }: { entry: HistoryEntry; startOpen: boolean }
     }
     setBusy(null);
     notify(`Restored items from "${entry.title}".`);
-    invalidate(["history", "overview", "cleanup", "developer", "largeFiles:", "duplicates", "downloads"]);
+    invalidate(["history", "overview", "cleanup", "developer", "largeFiles:", "duplicates", "downloads", "unowned", "storage:"]);
   };
 
   return (

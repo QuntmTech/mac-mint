@@ -125,7 +125,8 @@ function Hero() {
   const safe = recs.filter((r) => r.kind === "clean");
   const safeBytes = smartScan?.reclaimableBytes ?? 0;
   const top = [...recs].filter((r) => r.kind !== "advice").sort((a, b) => b.bytes - a.bytes)[0];
-  const stale = smartScan && Date.now() / 1000 - smartScan.checkedAt > DAY;
+  const fresh = smartScan?.reviewable !== false;
+  const stale = smartScan && (Date.now() / 1000 - smartScan.checkedAt > DAY || !fresh);
   const areaCount = smartScan?.areas.length || 7;
 
   const used = disk ? (disk.total - disk.free) / disk.total : 0;
@@ -157,13 +158,13 @@ function Hero() {
           </>
         )}
         <div className="row wrap" style={{ gap: 8, marginTop: 4 }}>
-          {!scanning && safeBytes > 0 && (
+          {!scanning && safeBytes > 0 && fresh && (
             <button className="hero-btn filled" disabled={busy} onClick={() => review("Smart Scan", Array.from(new Set(safe.flatMap((r) => r.candidateIds))))}
               title="Check the safe items before they move to the Recycle Bin">
               {account && !account.unlocked ? <Lock size={14} aria-hidden="true" /> : <ListChecks size={15} aria-hidden="true" />}Review {bytes(safeBytes)} safe
             </button>
           )}
-          <button className={`hero-btn ${!scanning && safeBytes === 0 ? "filled" : ""}`} data-tour="scan" disabled={!scanning && busy}
+          <button className={`hero-btn ${!scanning && (safeBytes === 0 || !fresh) ? "filled" : ""}`} data-tour="scan" disabled={!scanning && busy}
             onClick={scanning ? cancelSmartScan : runSmartScan}>
             {scanning ? <X size={15} aria-hidden="true" /> : <Radar size={15} aria-hidden="true" />}
             {scanning ? "Cancel Scan" : smartScan ? "Scan Again" : "Run Smart Scan"}
