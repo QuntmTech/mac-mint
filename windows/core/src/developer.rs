@@ -304,6 +304,7 @@ impl DeveloperItem {
                 identity: self.identity.clone(),
                 owner_processes: vec![],
                 project_folder: Some(self.project.clone()),
+                duplicate: None,
             },
         }
     }

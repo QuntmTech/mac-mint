@@ -51,6 +51,10 @@ pub struct SmartScan {
     pub areas: Vec<ScanArea>,
     pub recommendations: Vec<Recommendation>,
     pub reclaimable_bytes: u64,
+    /// False for a scan kept from an earlier session or changed by a cleanup since: its numbers
+    /// still show, but reviewing needs a fresh scan.
+    #[serde(default)]
+    pub reviewable: bool,
 }
 
 pub struct Inputs<'a> {

@@ -34,6 +34,20 @@ pub struct PlanItem {
     pub owner_processes: Vec<String>,
     /// A project folder whose tools and runtimes count as using this item.
     pub project_folder: Option<PathBuf>,
+    /// For a duplicate: what made it one, checked again right before it moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate: Option<DuplicateEvidence>,
+}
+
+/// Proof that a file was an identical copy when it was compared: its size and SHA-256, and the
+/// other copies. Right before the move the file must still match, and one other copy that is
+/// not part of the same plan must still exist with the same contents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateEvidence {
+    pub sha256: String,
+    pub bytes: u64,
+    pub other_copies: Vec<PathBuf>,
 }
 
 impl PlanItem {
@@ -50,6 +64,7 @@ impl PlanItem {
             identity: crate::fs::identity(&target.path),
             owner_processes: target.owner_processes.clone().unwrap_or_default(),
             project_folder: None,
+            duplicate: None,
         }
     }
 
@@ -66,6 +81,7 @@ impl PlanItem {
             needs_attention: true,
             owner_processes: vec![],
             project_folder: None,
+            duplicate: None,
         }
     }
 }

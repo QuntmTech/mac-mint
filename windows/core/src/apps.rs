@@ -157,6 +157,7 @@ pub fn leftovers(policy: &SafetyPolicy, apps: &[InstalledApp], inventory_complet
                     needs_attention: true,
                     owner_processes: vec![],
                     project_folder: None,
+            duplicate: None,
                 },
             });
         }
@@ -184,7 +185,7 @@ pub fn leftovers_for(policy: &SafetyPolicy, app: &InstalledApp, excluded: &[Path
             let reason = format!("Named like {}. Settings and data in here are gone for good once the Recycle Bin is emptied.", app.name);
             out.push(Found {
                 candidate: Candidate { id: id.clone(), path: p.clone(), name: name.clone(), group: app.name.clone(), detail: "Possible leftover data".into(), bytes: m.bytes, risk: Risk::Review, reason: reason.clone(), selected: false, blocked_by: None, owner_name: Some(app.name.clone()), modified: modified_secs(&p), category: "leftover".into() },
-                item: PlanItem { id, name, identity: crate::fs::identity(&p), path: p, kind: ItemKind::AppLeftover, expected_bytes: m.bytes, reason, source: format!("Leftovers of {}", app.name), needs_attention: true, owner_processes: vec![], project_folder: None },
+                item: PlanItem { id, name, identity: crate::fs::identity(&p), path: p, kind: ItemKind::AppLeftover, expected_bytes: m.bytes, reason, source: format!("Leftovers of {}", app.name), needs_attention: true, owner_processes: vec![], project_folder: None, duplicate: None },
             });
         }
     }

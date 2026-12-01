@@ -86,7 +86,8 @@ fn walk_files(root: &Path, excluded: &[PathBuf], cancel: &AtomicBool, mut visit:
             }
             continue;
         }
-        if entry.file_type().is_file() {
+        // An excluded single file is never listed, compared or read.
+        if entry.file_type().is_file() && !excluded.iter().any(|x| crate::fs::is_inside_or_equal(p, x)) {
             if let Ok(m) = entry.metadata() {
                 visit(p, &m);
             }
@@ -168,7 +169,8 @@ pub struct DuplicateGroup {
     pub files: Vec<Found>,
 }
 
-fn hash_file(path: &Path, limit: Option<u64>) -> Option<String> {
+/// SHA-256 of a file, or of its first `limit` bytes. None when it can't be read.
+pub fn hash_file(path: &Path, limit: Option<u64>) -> Option<String> {
     let f = std::fs::File::open(path).ok()?;
     let mut reader: Box<dyn Read> = match limit {
         Some(n) => Box::new(f.take(n)),
@@ -222,7 +224,13 @@ pub fn duplicates(policy: &SafetyPolicy, excluded: &[PathBuf], cancel: &AtomicBo
                 copies.sort_by_key(|p| modified_secs(p).unwrap_or(u64::MAX));
                 let files: Vec<Found> = copies.iter().enumerate().filter_map(|(i, p)| {
                     let detail = if i == 0 { format!("Oldest copy, in {}", folder_label(policy, p)) } else { format!("Copy in {}", folder_label(policy, p)) };
-                    file_found(policy, p, size, "duplicate", "Duplicate", detail, "An identical copy of another file. One copy is always kept.")
+                    let mut f = file_found(policy, p, size, "duplicate", "Duplicate", detail, "An identical copy of another file. One copy is always kept.")?;
+                    f.item.duplicate = Some(crate::plan::DuplicateEvidence {
+                        sha256: hash.clone(),
+                        bytes: size,
+                        other_copies: copies.iter().filter(|c| *c != p).cloned().collect(),
+                    });
+                    Some(f)
                 }).collect();
                 if files.len() > 1 {
                     groups.push(DuplicateGroup { id: hash, bytes: size, files });
@@ -256,8 +264,12 @@ mod tests {
         let d = duplicates(&policy, &[], &AtomicBool::new(false));
         assert_eq!(d.value.len(), 1);
         assert_eq!(d.value[0].files.len(), 2, "same bytes only; AppData ignored");
+        assert!(d.value[0].files.iter().all(|f| f.item.duplicate.as_ref().map(|e| e.other_copies.len() == 1).unwrap_or(false)));
         let l = large_files(&policy, 1_000_000, &[], &AtomicBool::new(false));
         assert_eq!(l.value.len(), 3);
+        let skip = vec![dir.path().join("Documents/near.bin")];
+        let l2 = large_files(&policy, 1_000_000, &skip, &AtomicBool::new(false));
+        assert_eq!(l2.value.len(), 2, "an excluded single file isn't listed");
         assert!(l.value.iter().all(|x| !x.candidate.selected));
         let b = breakdown(dir.path(), &[]).unwrap();
         assert!(b.bytes >= 1_500_000 * 4);
