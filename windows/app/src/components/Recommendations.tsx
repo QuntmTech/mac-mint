@@ -2,6 +2,7 @@ import { Eye, Lightbulb, ShieldCheck } from "lucide-react";
 import type { Recommendation, SmartScan } from "../api/types";
 import { bytes, relative } from "../lib/format";
 import { PAGES, type Swatch } from "../lib/pages";
+import { hints } from "../state/hints";
 import { useStore } from "../state/store";
 import { Badge, Chip } from "./ui";
 
@@ -12,8 +13,9 @@ export function kindChip(kind: Recommendation["kind"]) {
 }
 
 export function RecommendationRow({ rec }: { rec: Recommendation }) {
-  const { review, go, busy } = useStore();
-  const canReview = rec.kind !== "advice" && rec.candidateIds.length > 0;
+  const { review, go, busy, smartScan } = useStore();
+  // A scan kept from an earlier session can be read, but not reviewed until it's run again.
+  const canReview = rec.kind !== "advice" && rec.candidateIds.length > 0 && smartScan?.reviewable !== false;
   return (
     <div className="rec-row">
       <Badge icon={PAGES[rec.page]?.icon ?? Lightbulb} swatch={rec.tone as Swatch} size={32} />
@@ -32,7 +34,7 @@ export function RecommendationRow({ rec }: { rec: Recommendation }) {
       )}
       {canReview
         ? <button className="btn secondary sm" onClick={() => review(rec.title, rec.candidateIds)} disabled={busy} title="Opens the review. Nothing moves until you confirm.">Review</button>
-        : <button className="btn secondary sm" onClick={() => go(rec.page)}>Show</button>}
+        : <button className="btn secondary sm" onClick={() => { if (rec.id === "leftovers") hints.appsTab = "leftovers"; go(rec.page); }}>Show</button>}
     </div>
   );
 }

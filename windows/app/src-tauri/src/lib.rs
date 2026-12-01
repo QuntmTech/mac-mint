@@ -34,6 +34,8 @@ pub struct Inner {
     candidates: Mutex<HashMap<String, PlanItem>>,
     plans: Mutex<HashMap<String, OperationPlan>>,
     apps: Mutex<Vec<InstalledApp>>,
+    /// Every app listed this session, kept after it's uninstalled so its leftovers can still be found.
+    known_apps: Mutex<HashMap<String, InstalledApp>>,
     monitor: Mutex<Monitor>,
     lowered: Mutex<HashSet<u32>>,
     cancel_scan: AtomicBool,
@@ -61,6 +63,21 @@ impl Inner {
     }
     fn processes(&self) -> Vec<macmint_core::process::ActiveProcess> {
         SystemProcesses.processes().unwrap_or_default()
+    }
+    fn set_apps(&self, list: Vec<InstalledApp>) {
+        let mut known = self.known_apps.lock().unwrap();
+        for app in &list {
+            known.insert(app.id.clone(), app.clone());
+        }
+        *self.apps.lock().unwrap() = list;
+    }
+    /// The saved Smart Scan as the window should see it: reviewable only while every item it
+    /// points at is still known to this session.
+    fn smart_scan(&self) -> Option<SmartScan> {
+        let mut scan = self.smart.lock().unwrap().clone()?;
+        let known = self.candidates.lock().unwrap();
+        scan.reviewable = scan.recommendations.iter().all(|r| r.candidate_ids.iter().all(|id| known.contains_key(id)));
+        Some(scan)
     }
     fn history(&self) -> HistoryStore {
         HistoryStore { path: self.data.join("history.json") }
@@ -118,7 +135,7 @@ async fn get_overview(state: St<'_>) -> R<Value> {
             "cpuPercent": cpu,
             "uptimeSeconds": Monitor::uptime(),
             "recycleBin": system::recycle_bin(),
-            "lastSmartScan": *inner.smart.lock().unwrap(),
+            "lastSmartScan": inner.smart_scan(),
         })
     })
     .await
@@ -153,7 +170,7 @@ async fn run_smart_scan(app: AppHandle, state: St<'_>) -> R<SmartScan> {
         let (installed, complete) = apps::installed_apps(&procs);
         let (leftovers, left_issues) = apps::leftovers(&inner.policy, &installed, complete, &procs, &excluded);
         inner.remember(&leftovers);
-        *inner.apps.lock().unwrap() = installed;
+        inner.set_apps(installed);
         progress(&app, "Startup", "Checking what starts with Windows…", 0.85);
         let startup = macmint_core::startup::list();
         let disks = system::disks();
@@ -176,7 +193,7 @@ async fn run_smart_scan(app: AppHandle, state: St<'_>) -> R<SmartScan> {
             system_disk: sys_disk,
             recycle_bin_bytes: bin.bytes,
         });
-        let scan = SmartScan { checked_at: macmint_core::fs::now_secs(), reclaimable_bytes: recommend::reclaimable(&recs), areas, recommendations: recs };
+        let scan = SmartScan { checked_at: macmint_core::fs::now_secs(), reclaimable_bytes: recommend::reclaimable(&recs), areas, recommendations: recs, reviewable: true };
         let _ = macmint_core::executor::write_durably(&inner.data.join("smart-scan.json"), &serde_json::to_vec(&scan).unwrap_or_default());
         *inner.smart.lock().unwrap() = Some(scan.clone());
         progress(&app, "Done", "Scan finished.", 1.0);
@@ -239,7 +256,7 @@ async fn list_apps(state: St<'_>) -> R<Vec<InstalledApp>> {
     let inner = state.inner().clone();
     blocking(move || {
         let (list, _) = apps::installed_apps(&inner.processes());
-        *inner.apps.lock().unwrap() = list.clone();
+        inner.set_apps(list.clone());
         list
     })
     .await
@@ -258,17 +275,27 @@ async fn uninstall_app(state: St<'_>, id: String) -> R<String> {
 async fn find_leftovers(state: St<'_>, id: String) -> R<Vec<Candidate>> {
     let inner = state.inner().clone();
     blocking(move || {
-        let app = inner.apps.lock().unwrap().iter().find(|a| a.id == id).cloned();
-        let found = match app {
-            Some(a) => apps::leftovers_for(&inner.policy, &a, &inner.excluded()),
-            None => {
-                let procs = inner.processes();
-                let (installed, complete) = apps::installed_apps(&procs);
-                apps::leftovers(&inner.policy, &installed, complete, &procs, &inner.excluded()).0
-            }
-        };
+        // Only this app's folders, also after it was uninstalled. An app MacMint hasn't listed
+        // this session gets an error, never a wider search shown under its name.
+        let app = inner.known_apps.lock().unwrap().get(&id).cloned().ok_or("That app isn't in MacMint's list anymore. Refresh Apps and pick it again.")?;
+        let found = apps::leftovers_for(&inner.policy, &app, &inner.excluded());
         inner.remember(&found);
-        candidates(&found)
+        Ok::<_, String>(candidates(&found))
+    })
+    .await?
+}
+
+/// AppData folders that match no installed app. Review only; nothing is preselected.
+#[tauri::command]
+async fn unowned_app_data(state: St<'_>) -> R<Value> {
+    let inner = state.inner().clone();
+    blocking(move || {
+        let procs = inner.processes();
+        let (installed, complete) = apps::installed_apps(&procs);
+        let (found, issues) = apps::leftovers(&inner.policy, &installed, complete, &procs, &inner.excluded());
+        inner.set_apps(installed);
+        inner.remember(&found);
+        json!({ "value": candidates(&found), "issues": issues_json(&issues), "cancelled": false })
     })
     .await
 }
@@ -427,7 +454,8 @@ async fn run_plan(app: AppHandle, state: St<'_>, plan_id: String) -> R<Value> {
     let inner = state.inner().clone();
     {
         let mut account = inner.account.lock().await;
-        if !account.unlocked() {
+        // Ask the server again when its last answer is old; an offline pass is checked by time.
+        if !account.unlocked() || account.needs_recheck() {
             account.refresh(&inner.data, &inner.device()).await;
             if !account.unlocked() {
                 return Err("Sign in with an active MacMint plan to move files. Scanning stays free.".into());
@@ -526,19 +554,17 @@ fn save_settings(state: St, settings: Settings) -> R<Settings> {
 
 #[tauri::command]
 async fn account_status(state: St<'_>) -> R<account::AccountStatus> {
-    let consent = state.settings.lock().unwrap().ai_enabled;
     let device = state.device();
-    Ok(state.account.lock().await.status(&device.name, consent))
+    Ok(state.account.lock().await.status(&device.name))
 }
 
 #[tauri::command]
 async fn sign_in(state: St<'_>, email: String, password: String) -> R<account::AccountStatus> {
     let device = state.device();
-    let consent = state.settings.lock().unwrap().ai_enabled;
     let mut a = state.account.lock().await;
     a.sign_in(&state.data, &device, &email, &password).await?;
     a.refresh_ai_status().await;
-    Ok(a.status(&device.name, consent))
+    Ok(a.status(&device.name))
 }
 
 #[tauri::command]
@@ -547,17 +573,16 @@ async fn sign_out(state: St<'_>) -> R<account::AccountStatus> {
     let mut a = state.account.lock().await;
     a.sign_out_locally(&state.data);
     state.ai_history.lock().unwrap().clear();
-    Ok(a.status(&device.name, false))
+    Ok(a.status(&device.name))
 }
 
 #[tauri::command]
 async fn refresh_account(state: St<'_>) -> R<account::AccountStatus> {
     let device = state.device();
-    let consent = state.settings.lock().unwrap().ai_enabled;
     let mut a = state.account.lock().await;
     a.refresh(&state.data, &device).await;
     a.refresh_ai_status().await;
-    Ok(a.status(&device.name, consent))
+    Ok(a.status(&device.name))
 }
 
 #[tauri::command]
@@ -658,6 +683,7 @@ pub fn run() {
         candidates: Mutex::new(HashMap::new()),
         plans: Mutex::new(HashMap::new()),
         apps: Mutex::new(vec![]),
+        known_apps: Mutex::new(HashMap::new()),
         monitor: Mutex::new(Monitor::new()),
         lowered: Mutex::new(HashSet::new()),
         cancel_scan: AtomicBool::new(false),
@@ -684,7 +710,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info, get_overview, run_smart_scan, cancel_scan, scan_cleanup, scan_developer,
-            list_apps, uninstall_app, find_leftovers, list_startup, set_startup_enabled, open_task_manager_startup,
+            list_apps, uninstall_app, find_leftovers, unowned_app_data, list_startup, set_startup_enabled, open_task_manager_startup,
             storage_breakdown, large_files, find_duplicates, old_downloads, performance, set_low_priority,
             prepare_plan, run_plan, cancel_operation, history, restore, empty_recycle_bin,
             get_settings, save_settings, account_status, sign_in, sign_out, refresh_account, ai_ask,

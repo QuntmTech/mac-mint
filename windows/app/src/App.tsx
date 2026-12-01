@@ -1,7 +1,9 @@
 // The window: sidebar, toolbar, the current page and the overlays that sit above it.
-import type { ComponentType } from "react";
-import { CheckCircle2, AlertTriangle } from "lucide-react";
-import type { Page } from "./api/types";
+import { useState, type ComponentType } from "react";
+import { ArrowDownCircle, CheckCircle2, AlertTriangle, X } from "lucide-react";
+import { call } from "./api/client";
+import type { Page, UpdateInfo } from "./api/types";
+import { useResource } from "./state/resource";
 import { PAGES } from "./lib/pages";
 import { StoreProvider, useStore } from "./state/store";
 import { Sidebar, StatusBar, Toolbar } from "./components/Shell";
@@ -30,6 +32,22 @@ const VIEWS: Record<Page, ComponentType> = {
   settings: Settings, account: Account, help: Help,
 };
 
+/** Shown on every page once a check has found a newer build. Installing stays in Settings. */
+function UpdateNotice() {
+  const { page, go } = useStore();
+  const update = useResource<UpdateInfo>("updates", () => call("check_updates"), false).data;
+  const [hidden, setHidden] = useState(false);
+  if (!update?.available || hidden || page === "settings") return null;
+  return (
+    <div className="update-notice" role="status">
+      <ArrowDownCircle size={15} aria-hidden="true" />
+      <span style={{ flex: 1 }}><strong>MacMint {update.latest} (build {update.latestBuild}) is ready.</strong> Install it from Settings when you have a minute.</span>
+      <button className="btn secondary sm" onClick={() => go("settings")}>Open Settings</button>
+      <button className="icon-btn" aria-label="Hide this notice" title="Hide" onClick={() => setHidden(true)}><X size={14} /></button>
+    </div>
+  );
+}
+
 function Window() {
   const { page, toast } = useStore();
   const View = VIEWS[page];
@@ -39,6 +57,7 @@ function Window() {
       <div className="app-divider" />
       <main className={`main sw-${PAGES[page].swatch}`}>
         <Toolbar />
+        <UpdateNotice />
         <div className="page-scroll">
           <div className="page-wrap" key={page}><View /></div>
         </div>

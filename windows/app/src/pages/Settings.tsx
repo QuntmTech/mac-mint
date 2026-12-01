@@ -173,7 +173,8 @@ function Exclusions({ settings, save }: { settings: SettingsT; save: (p: Partial
 
 function Updates({ auto, setAuto }: { auto: boolean; setAuto: (v: boolean) => void }) {
   const { notify } = useStore();
-  const res = useResource<UpdateInfo>("updates", () => call("check_updates"));
+  // With automatic checks off, nothing contacts the update feed until Check Now is pressed.
+  const res = useResource<UpdateInfo>("updates", () => call("check_updates"), auto);
   const [installing, setInstalling] = useState(false);
   const u = res.data;
   const install = async () => {
@@ -181,7 +182,7 @@ function Updates({ auto, setAuto }: { auto: boolean; setAuto: (v: boolean) => vo
     try { notify(await call("install_update")); } catch (e) { notify(errorText(e), "warn"); } finally { setInstalling(false); }
   };
   return (
-    <SettingsCard icon={ArrowDownCircle} swatch="mint" title="Updates" subtitle={u ? `You have ${u.current} (${u.build})` : "Checking…"}
+    <SettingsCard icon={ArrowDownCircle} swatch="mint" title="Updates" subtitle={u ? `You have ${u.current} (${u.build})` : res.loading ? "Checking…" : "Not checked yet"}
       trailing={<button className="btn secondary sm" onClick={() => void res.reload()} disabled={res.loading}>{res.loading ? <Spinner /> : <RefreshCw size={12} />}Check Now</button>}>
       {res.error && <ErrorBanner message={res.error} onRetry={() => void res.reload()} title="Couldn't check for updates" />}
       {u?.available ? (
@@ -189,7 +190,8 @@ function Updates({ auto, setAuto }: { auto: boolean; setAuto: (v: boolean) => vo
           <strong>MacMint {u.latest} is ready.</strong>
           {u.notes && <div className="small muted">{u.notes}</div>}
         </Banner>
-      ) : u && <p className="small muted">{u.message ?? "You're up to date."}</p>}
+      ) : u ? <p className="small muted">{u.message ?? "You're up to date."}</p>
+        : !res.loading && !res.error && <p className="small muted">Automatic checks are off. Choose Check Now to look for a new build.</p>}
       <div className="row">
         <span className="small" style={{ flex: 1 }}>Check for updates automatically</span>
         <Switch on={auto} onChange={setAuto} label="Check for updates automatically" />

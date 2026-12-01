@@ -15,6 +15,8 @@ export interface Commands {
   uninstall_app(args: { id: string }): string;
   /** AppData folders that look like they belonged to the app (review only). */
   find_leftovers(args: { id: string }): T.Candidate[];
+  /** AppData folders that match no installed app (review only, nothing preselected). */
+  unowned_app_data(): T.ScanReport<T.Candidate[]>;
   list_startup(): T.StartupItem[];
   set_startup_enabled(args: { id: string; enabled: boolean }): T.StartupItem;
   open_task_manager_startup(): void;

@@ -3,14 +3,15 @@
 import { useMemo, useState } from "react";
 import { FolderOpen, FolderSearch, LayoutGrid, Lock, Play, RotateCw, ShieldAlert, Trash2, Users, User } from "lucide-react";
 import { call } from "../api/client";
-import type { Candidate, InstalledApp } from "../api/types";
+import type { Candidate, InstalledApp, ScanReport } from "../api/types";
+import { hints } from "../state/hints";
 import { bytes, errorText, plural, sum } from "../lib/format";
 import type { Swatch } from "../lib/pages";
 import { invalidate, toggled, useResource, useSelection } from "../state/resource";
 import { useStore } from "../state/store";
 import { CandidateRow, reveal } from "../components/CandidateRow";
 import {
-  Banner, Chip, Dialog, EmptyState, ErrorBanner, LoadingState, PageHeader, SearchField, Segmented, SheetHeader, SkeletonRows, Spinner,
+  Banner, Chip, Dialog, EmptyState, ErrorBanner, LoadingState, PageHeader, SearchField, Segmented, SelectionBar, SheetHeader, SkeletonRows, Spinner,
 } from "../components/ui";
 
 const PALETTE: Swatch[] = ["sky", "indigo", "violet", "pink", "orange", "teal", "iris", "mint", "rose", "amber"];
@@ -41,12 +42,17 @@ export default function Apps() {
     .sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : sort === "size" ? (b.bytes ?? -1) - (a.bytes ?? -1) : (b.installDate ?? "").localeCompare(a.installDate ?? "")),
   [apps, q, sort]);
   const current = uninstalled && selectedId === uninstalled.id ? uninstalled : apps.find((a) => a.id === selectedId) ?? list[0] ?? null;
+  const [tab, setTabState] = useState(hints.appsTab);
+  const setTab = (t: typeof tab) => { hints.appsTab = t; setTabState(t); };
+
+  if (tab === "leftovers") return <UnownedData tabs={<AppsTabs tab={tab} setTab={setTab} />} />;
 
   return (
     <div className="page">
       <PageHeader title="Apps" icon={LayoutGrid} swatch="violet" subtitle="Uninstall apps you don't use, then clear what they left behind. You review every change first.">
         <button className="btn area" onClick={() => void res.reload()} disabled={res.loading}><RotateCw size={14} />{res.loading ? "Reading…" : "Refresh"}</button>
       </PageHeader>
+      <AppsTabs tab={tab} setTab={setTab} />
       {res.error && <ErrorBanner message={res.error} onRetry={() => void res.reload()} title="Couldn't list your apps" />}
       {res.initial && !res.error ? (
         <LoadingState title="Finding your apps…" detail="Reading the list Windows keeps of installed apps, with their sizes." icon={LayoutGrid} swatch="violet" />
@@ -86,6 +92,55 @@ export default function Apps() {
         </>
       )}
     </div>
+  );
+}
+
+function AppsTabs({ tab, setTab }: { tab: "installed" | "leftovers"; setTab: (t: "installed" | "leftovers") => void }) {
+  return (
+    <div className="row">
+      <Segmented label="Show" value={tab} onChange={setTab} options={[{ value: "installed", label: "Installed apps" }, { value: "leftovers", label: "Leftover data" }]} />
+    </div>
+  );
+}
+
+/** AppData folders that match no installed app. Nothing is picked for you: each one is a decision. */
+function UnownedData({ tabs }: { tabs: React.ReactNode }) {
+  const store = useStore();
+  const res = useResource<ScanReport<Candidate[]>>("unowned", () => call("unowned_app_data"));
+  const list = res.data?.value ?? [];
+  const issues = res.data?.issues ?? [];
+  const [selected, setSelected] = useSelection("unowned", res.data, () => []);
+  const picked = list.filter((c) => selected.has(c.id));
+  return (
+    <>
+      <div className="page" style={{ paddingBottom: 18 }}>
+        <PageHeader title="Apps" icon={LayoutGrid} swatch="violet" subtitle="Folders in AppData that no installed app seems to own. They may be from apps you removed, or from portable apps.">
+          {list.length > 0 && <Chip swatch="violet">{plural(list.length, "folder")} · {bytes(sum(list, (c) => c.bytes))}</Chip>}
+          <button className="btn area" onClick={() => void res.reload()} disabled={res.loading}><RotateCw size={14} />{res.loading ? "Looking…" : "Look Again"}</button>
+        </PageHeader>
+        {tabs}
+        <Banner tone="info" icon={ShieldAlert}>These can hold settings, saved games or sign-ins. MacMint never picks them for you. Open a folder to check it before you decide.</Banner>
+        {res.error && <ErrorBanner message={res.error} onRetry={() => void res.reload()} title="Couldn't look for leftover data" />}
+        {issues.length > 0 && <Banner tone="warn" icon={ShieldAlert}>{issues.map((i) => i.message).join(" ")}</Banner>}
+        {res.initial && !res.error ? (
+          <LoadingState title="Looking for leftover data…" detail="Comparing the folders in AppData with the apps Windows says are installed. Nothing is opened." icon={FolderSearch} swatch="violet" />
+        ) : list.length === 0 && !res.error && issues.length === 0 ? (
+          <EmptyState icon={FolderSearch} swatch="violet" title="No leftover data found" detail="Every folder in AppData matched an installed app, is in use, or changed in the last 30 days." />
+        ) : list.length > 0 && (
+          <section className="card flush" aria-label="Leftover data">
+            <div className="table-head"><span style={{ width: 26 }} /><span style={{ flex: 1 }}>Folder</span><span style={{ width: 76, textAlign: "right" }}>Size</span><span style={{ width: 28 }} /></div>
+            {list.map((c) => <CandidateRow key={c.id} item={c} swatch="violet" selected={selected.has(c.id)} showModified
+              onToggle={(on) => setSelected(toggled(selected, c.id, on))} />)}
+          </section>
+        )}
+      </div>
+      {picked.length > 0 && (
+        <div className="sticky-bar">
+          <SelectionBar count={picked.length} total={sum(picked, (c) => c.bytes)} onClear={() => setSelected(new Set())}
+            onCommit={() => store.review("App leftovers", picked.map((c) => c.id))} disabled={store.busy} />
+        </div>
+      )}
+    </>
   );
 }
 

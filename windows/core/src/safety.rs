@@ -137,11 +137,11 @@ impl SafetyPolicy {
     /// anything inside sign-in and site data.
     fn is_app_cache(&self, path: &Path) -> bool {
         let roots = [&self.folders.local_app_data, &self.folders.roaming_app_data];
-        if !roots.iter().any(|r| is_strictly_inside(path, r)) {
-            return false;
-        }
-        let components: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
-        if components.iter().any(|c| PROFILE_DATA_NAMES.iter().any(|n| n.eq_ignore_ascii_case(c))) {
+        let Some(root) = roots.iter().find(|r| is_strictly_inside(path, r)) else { return false };
+        // Only the part below AppData counts: the account itself may be called "User".
+        let below = comparison_key(path);
+        let below = below.strip_prefix(&comparison_key(root)).unwrap_or(&below);
+        if below.split('/').any(|c| PROFILE_DATA_NAMES.iter().any(|n| n.eq_ignore_ascii_case(c))) {
             return false;
         }
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -227,5 +227,16 @@ mod tests {
         std::fs::create_dir_all(&temp).unwrap();
         std::os::unix::fs::symlink(dir.path().join("Documents"), temp.join("docs")).unwrap();
         assert!(!p.cleanup(&temp.join("docs"), CleanupCategory::TempFiles).allowed());
+    }
+
+    #[test]
+    fn an_account_named_user_still_gets_cache_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("Users/User");
+        let p = SafetyPolicy::new(KnownFolders::under(&home));
+        let chrome = home.join("AppData/Local/Google/Chrome/User Data/Default");
+        assert!(p.cleanup(&chrome.join("Cache"), CleanupCategory::AppCaches).allowed());
+        assert!(!p.cleanup(&chrome.join("Network/Cache"), CleanupCategory::AppCaches).allowed());
+        assert!(!p.cleanup(&home.join("AppData/Roaming/Code/User/Cache"), CleanupCategory::AppCaches).allowed());
     }
 }

@@ -59,6 +59,7 @@ jobs:
             fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");
           '
           sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" windows/app/src-tauri/Cargo.toml
+      # Includes a real Recycle Bin round trip: move a file and a folder, find them, put them back.
       - name: Engine tests on Windows
         working-directory: windows/core
         run: cargo test --locked
@@ -71,6 +72,10 @@ jobs:
       - name: Build the app and installer
         working-directory: windows/app
         run: npx tauri build --ci
+      - name: Account and app-shell tests
+        working-directory: windows/app/src-tauri
+        # Same profile and features as the installer build, so the compiled libraries are reused.
+        run: cargo test --release --lib --features tauri/custom-protocol
       - name: Collect the installer
         run: |
           mkdir -p out

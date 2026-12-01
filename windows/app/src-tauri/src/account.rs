@@ -69,11 +69,32 @@ impl ApiError {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct OfflineAccess {
+    pub email: String,
+    pub plan: String,
+    /// The earliest of the pass's offline window, its hard cap and the plan's end.
+    pub until: u64,
+}
+
+/// Paid actions ask the server again once its last answer is this old.
+const RECHECK_AFTER: u64 = 15 * 60;
+
+/// When a verified pass stops unlocking this PC.
+pub fn pass_valid_until(claims: &Value) -> u64 {
+    let issued = claims["issued_at"].as_u64().unwrap_or(0);
+    let until = claims["offline_until"].as_u64().unwrap_or(0).min(issued + MAX_WINDOW);
+    claims["expires_at"].as_u64().map_or(until, |e| until.min(e))
+}
+
 #[derive(Default)]
 pub struct Account {
     pub token: Option<String>,
     pub snapshot: Option<Snapshot>,
-    pub offline_unlocked: Option<(String, String)>, // (email, plan) from a verified offline pass
+    /// Access from a verified offline pass, with the moment it stops being valid.
+    pub offline_unlocked: Option<OfflineAccess>,
+    /// When the server last confirmed this account (seconds since 1970).
+    pub verified_at: u64,
     pub message: Option<String>,
     pub ai_enabled_remote: bool,
     pub ai_reachable: bool,
@@ -226,18 +247,30 @@ fn now() -> u64 {
 }
 
 impl Account {
+    /// Whether moving files is allowed right now. An offline pass is checked against the
+    /// clock every time, so access ends when the pass does even if MacMint stays open.
     pub fn unlocked(&self) -> bool {
+        self.unlocked_at(now())
+    }
+
+    pub fn unlocked_at(&self, now: u64) -> bool {
         match &self.snapshot {
             Some(s) => s.entitlement.active && s.device.is_some(),
-            None => self.offline_unlocked.is_some(),
+            None => self.offline_unlocked.as_ref().map(|o| now < o.until).unwrap_or(false),
         }
     }
 
-    pub fn status(&self, device_name: &str, ai_consented: bool) -> AccountStatus {
+    /// True when the server's last answer is old enough that a paid action should ask again.
+    pub fn needs_recheck(&self) -> bool {
+        self.snapshot.is_some() && now().saturating_sub(self.verified_at) > RECHECK_AFTER
+    }
+
+    pub fn status(&self, device_name: &str) -> AccountStatus {
         let signed_in = self.token.is_some() || self.offline_unlocked.is_some();
         let (email, name, plan) = match (&self.snapshot, &self.offline_unlocked) {
             (Some(s), _) => (Some(s.user.email.clone()), s.user.name.clone().filter(|n| !n.is_empty()), s.entitlement.active.then(|| plan_label(&s.entitlement.plan))),
-            (None, Some((email, plan))) => (Some(email.clone()), None, Some(plan_label(plan))),
+            (None, Some(o)) if self.unlocked() => (Some(o.email.clone()), None, Some(plan_label(&o.plan))),
+            (None, Some(o)) => (Some(o.email.clone()), None, None),
             _ => (None, None, None),
         };
         AccountStatus {
@@ -248,8 +281,14 @@ impl Account {
             unlocked: self.unlocked(),
             offline: self.snapshot.is_none() && self.offline_unlocked.is_some(),
             device_name: device_name.into(),
-            message: self.message.clone(),
-            ai_available: self.unlocked() && self.ai_enabled_remote && self.ai_reachable && ai_consented,
+            message: if self.snapshot.is_none() && self.offline_unlocked.is_some() && !self.unlocked() {
+                Some("This PC's offline pass has ended. Connect to the internet to keep moving files.".into())
+            } else {
+                self.message.clone()
+            },
+            // Whether this account can use the assistant at all. The person's own on/off choice
+            // is a separate setting, checked again when a question is sent.
+            ai_available: self.unlocked() && self.ai_enabled_remote && self.ai_reachable,
         }
     }
 
@@ -264,6 +303,7 @@ impl Account {
             }
         }
         self.offline_unlocked = None;
+        self.verified_at = now();
         self.message = if !snap.entitlement.active {
             Some("Signed in. This account doesn't have an active MacMint plan yet, so scanning works but moving files is locked.".into())
         } else if snap.device.is_none() {
@@ -294,7 +334,10 @@ impl Account {
                 self.message = Some("Your session ended. Please sign in again.".into());
             }
             Err(e) => {
+                // The server couldn't be asked: its earlier answer no longer counts, and only a
+                // signed offline pass (with its own end time) keeps access.
                 self.message = Some(e.message);
+                self.snapshot = None;
                 self.try_offline(dir, device);
             }
         }
@@ -304,8 +347,8 @@ impl Account {
         let Some(saved) = std::fs::read(pass_path(dir)).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok()) else { return };
         let high = saved["highWater"].as_u64().unwrap_or(0);
         if let (Some(pass), Some(email)) = (saved["pass"].as_str(), saved["email"].as_str()) {
-            if let Ok((plan, _)) = verify_pass(pass, &device.id, None, now(), high) {
-                self.offline_unlocked = Some((email.into(), plan));
+            if let Ok((plan, claims)) = verify_pass(pass, &device.id, None, now(), high) {
+                self.offline_unlocked = Some(OfflineAccess { email: email.into(), plan, until: pass_valid_until(&claims) });
                 self.message = Some("Offline: using this PC's saved pass until the account service is reachable.".into());
                 let _ = macmint_core::executor::write_durably(&pass_path(dir), json!({ "pass": pass, "email": email, "highWater": high.max(now()) }).to_string().as_bytes());
             }
@@ -411,5 +454,16 @@ mod tests {
         let forged = format!("{}.{}", b64.encode(claims.to_string()), b64.encode([0u8; 64]));
         assert!(verify_pass(&forged, "d1", None, 1500, 0).is_err());
         assert!(verify_pass("nonsense", "d1", None, 1500, 0).is_err());
+    }
+
+    #[test]
+    fn offline_access_ends_with_the_pass_even_while_running() {
+        let claims = json!({"issued_at": 1000, "offline_until": 5000, "expires_at": 3000});
+        assert_eq!(pass_valid_until(&claims), 3000, "the plan's end caps the offline window");
+        let long = json!({"issued_at": 1000, "offline_until": 1000 + 90 * 86_400, "expires_at": null});
+        assert_eq!(pass_valid_until(&long), 1000 + MAX_WINDOW);
+        let account = Account { offline_unlocked: Some(OfflineAccess { email: "a@b.c".into(), plan: "pro".into(), until: 3000 }), ..Account::default() };
+        assert!(account.unlocked_at(2999));
+        assert!(!account.unlocked_at(3000));
     }
 }

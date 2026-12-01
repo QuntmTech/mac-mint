@@ -86,6 +86,8 @@ export interface SmartScan {
   recommendations: Recommendation[];
   /** Total of all "clean" recommendations. */
   reclaimableBytes: number;
+  /** False for a scan from an earlier session, or one a cleanup has changed: scan again to review. */
+  reviewable?: boolean;
 }
 
 export interface ScanProgress { area: string; message: string; fraction: number }

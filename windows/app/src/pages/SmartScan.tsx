@@ -55,7 +55,10 @@ export default function SmartScan() {
               <span className="num" style={{ fontSize: 30, fontWeight: 700, letterSpacing: -0.8 }}>{bytes(smartScan.reclaimableBytes)}</span>
               <span className="small muted">can come back safely. Caches and build folders rebuild on their own.</span>
             </div>
-            {safe.length > 0 && (
+            {safe.length > 0 && smartScan.reviewable === false && (
+              <button className="btn commit" disabled={busy} onClick={runSmartScan} title="These numbers are from an earlier scan"><Radar size={14} />Scan Again to Review</button>
+            )}
+            {safe.length > 0 && smartScan.reviewable !== false && (
               <button className="btn commit" disabled={busy} onClick={() => review("Smart Scan", Array.from(new Set(safe.flatMap((r) => r.candidateIds))))}>
                 {account && !account.unlocked ? <Lock size={13} /> : <ListChecks size={14} />}Review Safe Items…
               </button>
