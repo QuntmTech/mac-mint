@@ -225,6 +225,11 @@ pub fn duplicates(policy: &SafetyPolicy, excluded: &[PathBuf], cancel: &AtomicBo
                 let files: Vec<Found> = copies.iter().enumerate().filter_map(|(i, p)| {
                     let detail = if i == 0 { format!("Oldest copy, in {}", folder_label(policy, p)) } else { format!("Copy in {}", folder_label(policy, p)) };
                     let mut f = file_found(policy, p, size, "duplicate", "Duplicate", detail, "An identical copy of another file. One copy is always kept.")?;
+                    // Its own id: the same file listed by Large Files or Downloads is a different
+                    // pick (no "must stay identical, one copy remains" rule), and neither may
+                    // replace the other in the engine's memory.
+                    f.candidate.id = format!("dup:{}", f.candidate.id);
+                    f.item.id = f.candidate.id.clone();
                     f.item.duplicate = Some(crate::plan::DuplicateEvidence {
                         sha256: hash.clone(),
                         bytes: size,
@@ -267,6 +272,10 @@ mod tests {
         assert!(d.value[0].files.iter().all(|f| f.item.duplicate.as_ref().map(|e| e.other_copies.len() == 1).unwrap_or(false)));
         let l = large_files(&policy, 1_000_000, &[], &AtomicBool::new(false));
         assert_eq!(l.value.len(), 3);
+        // The same file found by two scans keeps two separate picks.
+        let dup_ids: Vec<&str> = d.value[0].files.iter().map(|f| f.candidate.id.as_str()).collect();
+        assert!(dup_ids.iter().all(|id| id.starts_with("dup:")));
+        assert!(l.value.iter().all(|f| !dup_ids.contains(&f.candidate.id.as_str()) && f.item.duplicate.is_none()));
         let skip = vec![dir.path().join("Documents/near.bin")];
         let l2 = large_files(&policy, 1_000_000, &skip, &AtomicBool::new(false));
         assert_eq!(l2.value.len(), 2, "an excluded single file isn't listed");
