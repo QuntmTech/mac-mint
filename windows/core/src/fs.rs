@@ -21,6 +21,26 @@ pub fn comparison_key(path: &Path) -> String {
     trimmed.replace('\\', "/").to_lowercase()
 }
 
+/// The full form of a path: no short names like `RUNNER~1`, no `\\?\` prefix. Windows hands
+/// out short names in places such as %TEMP%, while the Recycle Bin and the rest of the profile
+/// use long ones, so paths are compared in this form. Works for an item that is already gone
+/// (its folder is resolved instead). Falls back to the path as given.
+pub fn long_path(path: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(path).ok().or_else(|| {
+        let (parent, name) = (path.parent()?, path.file_name()?);
+        Some(std::fs::canonicalize(parent).ok()?.join(name))
+    });
+    let Some(resolved) = resolved else { return path.to_path_buf() };
+    let text = resolved.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(plain) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(plain)
+    } else {
+        resolved
+    }
+}
+
 /// True when `path` is `root` or inside it (case-insensitive, component-aware).
 pub fn is_inside_or_equal(path: &Path, root: &Path) -> bool {
     let p = comparison_key(path);
@@ -167,5 +187,16 @@ mod tests {
         assert_eq!(format_bytes(999), "999 bytes");
         assert_eq!(format_bytes(4_620_000_000), "4.6 GB");
         assert_eq!(format_bytes(123_000_000), "123 MB");
+    }
+
+    #[test]
+    fn long_path_resolves_missing_items_through_their_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        let gone = dir.path().join("moved-away.txt");
+        assert_eq!(comparison_key(&long_path(&gone)), comparison_key(&long_path(&real.join("moved-away.txt"))));
+        assert!(!long_path(dir.path()).to_string_lossy().starts_with(r"\\?\"));
+        let nowhere = Path::new("/no/such/place/file");
+        assert_eq!(long_path(nowhere), nowhere);
     }
 }

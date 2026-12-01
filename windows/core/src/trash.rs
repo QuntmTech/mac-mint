@@ -102,8 +102,10 @@ mod platform {
     use super::*;
 
     fn matches(item: &trash::TrashItem, receipt: &TrashReceipt) -> bool {
+        // Compared in long form: the receipt may hold a short name (RUNNER~1) while the bin
+        // always records the full one.
         let original = item.original_parent.join(&item.name);
-        crate::fs::comparison_key(&original) == crate::fs::comparison_key(&receipt.original_path)
+        crate::fs::comparison_key(&crate::fs::long_path(&original)) == crate::fs::comparison_key(&crate::fs::long_path(&receipt.original_path))
             && (item.time_deleted - receipt.trashed_at as i64).abs() <= 120
     }
 

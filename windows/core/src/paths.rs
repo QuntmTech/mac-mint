@@ -39,12 +39,15 @@ impl KnownFolders {
         let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
         #[cfg(windows)]
         {
-            let home = env("USERPROFILE").unwrap_or_else(|| PathBuf::from(r"C:\Users\Default"));
-            let local = env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local"));
+            // Long form everywhere: %TEMP% often arrives as C:\Users\LONGNA~1\…, which would
+            // otherwise look like it's outside the user folder and never match the Recycle Bin.
+            let long = crate::fs::long_path;
+            let home = long(&env("USERPROFILE").unwrap_or_else(|| PathBuf::from(r"C:\Users\Default")));
+            let local = long(&env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local")));
             Self {
-                roaming_app_data: env("APPDATA").unwrap_or_else(|| home.join(r"AppData\Roaming")),
-                temp: env("TEMP").unwrap_or_else(|| local.join("Temp")),
-                downloads: home.join("Downloads"),
+                roaming_app_data: long(&env("APPDATA").unwrap_or_else(|| home.join(r"AppData\Roaming"))),
+                temp: long(&env("TEMP").unwrap_or_else(|| local.join("Temp"))),
+                downloads: long(&home.join("Downloads")),
                 app_data: local.join("co.macmint.windows"),
                 local_app_data: local,
                 home,
@@ -63,5 +66,21 @@ impl KnownFolders {
             .iter()
             .map(|n| self.home.join(n))
             .collect()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// On a real PC the Temp folder must count as inside the user folder even when Windows
+    /// reports it with a short name (the CI account's Temp is C:\Users\RUNNER~1\…).
+    #[test]
+    fn temp_is_recognized_inside_the_user_folder() {
+        let f = KnownFolders::current();
+        assert!(!f.temp.to_string_lossy().contains('~'), "short name left in {:?}", f.temp);
+        assert!(crate::fs::is_strictly_inside(&f.temp, &f.home), "{:?} not inside {:?}", f.temp, f.home);
+        let policy = crate::safety::SafetyPolicy::new(f.clone());
+        assert!(policy.cleanup(&f.temp.join("leftover.tmp"), crate::model::CleanupCategory::TempFiles).allowed());
     }
 }
